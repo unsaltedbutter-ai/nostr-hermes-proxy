@@ -25,7 +25,8 @@ exists.
   replay) without sending a second reply
 - Intercept special commands before Hermes: `/new` (fresh conversation,
   echoes model + context size), `/model` (numbered menu of your user-defined
-  providers/models, switch by number or `provider/model`), `/status`
+  providers/models, switch by number or `provider/model`), `/expire` (set this
+  session's reply-DM NIP-40 TTL in hours), `/status`
   (conversation position, busy/idle, session, queue, relays, watchdog),
   `/stop` (cancel the reply currently being written)
 
@@ -189,11 +190,13 @@ remove the placeholder values once the env file is in place.
 
 | Command | Behavior |
 |---|---|
-| `/new` | Start a fresh Hermes session (keeps the model preference) and echo the model plus configured context size |
+| `/new` | Start a fresh Hermes session (keeps the model preference, resets the reply expiry) and echo the model plus configured context size |
 | `/model` | Numbered menu of the gateway's **user-defined** `provider/model` entries, with `← current` |
 | `/model #` | Switch to entry `#` from the last menu |
 | `/model provider/model` | Switch this personality's model directly |
-| `/status` | Personality, model, context (consumed/total), busy/idle, session age, queue, relays, watchdog state |
+| `/expire #` | Set this session's reply-DM NIP-40 TTL to `#` hours (clamped to `[60s, outbound_expiry_max_seconds]`) |
+| `/expire` | Show the current reply expiry (or the configured default when unset) |
+| `/status` | Personality, model, context (consumed/total), reply expiry, busy/idle, session age, queue, relays, watchdog state |
 | `/help` | Command list |
 
 Anything else is forwarded to Hermes verbatim as a `/v1/runs` run, after an
@@ -201,6 +204,12 @@ immediate 👀 ack (20-minute expiry). A DM sent while a turn is running steers
 that turn and still gets its own ack; an exact duplicate delivery is dropped
 (the first delivery was already acked). Long replies are split at roughly 4096
 characters with fence-aware `(1/N)` markers.
+
+The `/expire` TTL applies to every non-ack DM the personality sends — Hermes
+reply chunks *and* command responses — and survives completed turns, gateway
+session recreation, and daemon restarts. Only `/new` resets it to
+`outbound_expiry_max_seconds` (7 days by default). The 👀 ack keeps its own
+`ack_ttl_seconds`, and outbox/cron sends keep their caller-supplied expiry.
 
 ## Outbound control plane (for cron jobs)
 

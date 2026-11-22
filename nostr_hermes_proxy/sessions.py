@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 STATE_VERSION = 1
 DEFAULT_STATE_DIR = Path("~/.local/state/nostr-hermes-proxy").expanduser()
 
+#: Marks an omitted ``set()`` expiry kwarg: preserve the existing entry's TTL
+#: rather than clearing it. ``None`` is a meaningful value (use the default).
+_UNSET = object()
+
 
 @dataclass(frozen=True)
 class SessionEntry:
@@ -31,6 +35,8 @@ class SessionEntry:
     created_at: float = 0.0
     #: ``usage.input_tokens`` from the last completed turn, when reported.
     last_input_tokens: int | None = None
+    #: Per-session reply TTL (``/expire``); None means the configured default.
+    expiry_seconds: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -39,6 +45,7 @@ class SessionEntry:
             "provider": self.provider,
             "created_at": self.created_at,
             "last_input_tokens": self.last_input_tokens,
+            "expiry_seconds": self.expiry_seconds,
         }
 
     @classmethod
@@ -65,12 +72,20 @@ class SessionEntry:
             or last_input_tokens < 0
         ):
             last_input_tokens = None
+        expiry_seconds = raw.get("expiry_seconds")
+        if (
+            isinstance(expiry_seconds, bool)
+            or not isinstance(expiry_seconds, int)
+            or expiry_seconds < 1
+        ):
+            expiry_seconds = None
         return cls(
             hermes_session_id=session_id or None,
             model=model or None,
             provider=provider or None,
             created_at=created_at,
             last_input_tokens=last_input_tokens,
+            expiry_seconds=expiry_seconds,
         )
 
 
@@ -147,6 +162,9 @@ class SessionMap:
                 last_input_tokens=(
                     existing.last_input_tokens if existing is not None else None
                 ),
+                expiry_seconds=(
+                    existing.expiry_seconds if existing is not None else None
+                ),
             )
             self._sessions[name] = entry
             self._write_locked()
@@ -159,8 +177,14 @@ class SessionMap:
         *,
         model: str | None = None,
         provider: str | None = None,
+        expiry_seconds: Any = _UNSET,
     ) -> SessionEntry:
-        """Set the Hermes session id, preserving created_at when it already exists."""
+        """Set the Hermes session id, preserving created_at when it already exists.
+
+        ``expiry_seconds`` defaults to preserving the existing entry's TTL:
+        gateway-side session recreation keeps ``/expire``. ``/new`` passes an
+        explicit ``None`` (the configured default) to clear it.
+        """
         if not session_id:
             raise ValueError("session_id must be non-empty")
         with self._lock:
@@ -173,6 +197,11 @@ class SessionMap:
                     existing.created_at
                     if existing is not None and existing.created_at
                     else self._clock()
+                ),
+                expiry_seconds=(
+                    (existing.expiry_seconds if existing is not None else None)
+                    if expiry_seconds is _UNSET
+                    else expiry_seconds
                 ),
             )
             self._sessions[name] = entry
@@ -202,6 +231,37 @@ class SessionMap:
                 last_input_tokens=(
                     existing.last_input_tokens if existing is not None else None
                 ),
+                expiry_seconds=(
+                    existing.expiry_seconds if existing is not None else None
+                ),
+            )
+            self._sessions[name] = entry
+            self._write_locked()
+            return entry
+
+    def update_expiry(
+        self,
+        name: str,
+        expiry_seconds: int | None,
+    ) -> SessionEntry:
+        """Record a reply-TTL preference, with or without a live session."""
+        with self._lock:
+            existing = self._sessions.get(name)
+            entry = SessionEntry(
+                hermes_session_id=(
+                    existing.hermes_session_id if existing is not None else None
+                ),
+                model=existing.model if existing is not None else None,
+                provider=existing.provider if existing is not None else None,
+                created_at=(
+                    existing.created_at
+                    if existing is not None and existing.created_at
+                    else self._clock()
+                ),
+                last_input_tokens=(
+                    existing.last_input_tokens if existing is not None else None
+                ),
+                expiry_seconds=expiry_seconds,
             )
             self._sessions[name] = entry
             self._write_locked()
@@ -225,6 +285,9 @@ class SessionMap:
                     else self._clock()
                 ),
                 last_input_tokens=input_tokens,
+                expiry_seconds=(
+                    existing.expiry_seconds if existing is not None else None
+                ),
             )
             self._sessions[name] = entry
             self._write_locked()

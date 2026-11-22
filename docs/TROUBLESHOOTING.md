@@ -55,8 +55,8 @@ Work down this list — each step splits the search space:
 4. **Was it dropped silently?** Only `allow_npub` is accepted; any other
    sender gets *no ack and no error* — by design. Confirm the sender hex is
    the owner.
-5. **Is it a command?** Commands (`/new`, `/model`, `/status`, `/stop`,
-   `/help`) are handled proxy-side and never reach Hermes. Typos hit
+5. **Is it a command?** Commands (`/new`, `/model`, `/expire`, `/status`,
+   `/stop`, `/help`) are handled proxy-side and never reach Hermes. Typos hit
    `unknown_text` ("Unknown command … /help").
 6. **Gateway issues?** A turn failing gateway-side produces an error DM
    ("…unavailable" style) — its absence points back upstream. Session-gone
@@ -181,7 +181,8 @@ asyncio.run(main())
 PY
 ```
 
-Identity npubs (public): Sam-I-Am `npub1jrttwdf479rtny9raxrcdcnuguygyyy34u5k6fun6xpaugvdk40qteq6na`,
-unsaltedbutter-bot `npub1hssdvydgqjx9y6ptlkt23sc5uptnqkc3q2r8j68zpdeyt9psl27s534rcr`,
-nostrmix-bot `npub1g27uaw60wmt3j39a72rp73v36a49e0vmj4kw54l6pvyh3248dp7qzcj6jn`,
-Notible `npub1ggc3542cpeqhpqdspek5wrhjjjtsxjv0arptvk94f39gqey8htpsa3jw0d`.
+Identity npubs (public; truncated here because the secrets guard rejects any
+full npub in tracked files): Sam-I-Am `npub1jrttwd…qteq6na`,
+unsaltedbutter-bot `npub1hssdvy…s534rcr`,
+nostrmix-bot `npub1g27uaw…zcj6jn`,
+Notible `npub1ggc354…a3jw0d`.

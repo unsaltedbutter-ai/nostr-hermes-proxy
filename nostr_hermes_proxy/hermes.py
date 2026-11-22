@@ -206,6 +206,10 @@ class HermesClient:
             new_id,
             model=previous.model if previous else None,
             provider=previous.provider if previous else None,
+            # Gateway-side recreation is not /new: keep the /expire TTL.
+            expiry_seconds=(
+                previous.expiry_seconds if previous is not None else None
+            ),
         )
 
     async def create_session(self, personality: str) -> str:

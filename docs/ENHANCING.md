@@ -29,6 +29,9 @@ out of tracked files, and behavior changes update docs in the same commit.**
 2. `personality.py`: dispatch in `_handle_command` (the `if name == …` chain)
    and implement `_command_<name>`. Commands run *before* the turn lock —
    they must never block on it (`/stop` is the reference implementation).
+   Stateful commands persist through `SessionMap`; mirror `update_model()` /
+   `update_expiry()` and copy the new field in every entry-rebuild site
+   (`set`, `get_or_create`, `update_model`, `update_usage`).
 3. `commands.py::help_text()`: list the command.
 4. Tests: mirror `tests/test_stop.py` / the command tests in
    `tests/test_personality.py`. Reply text is asserted by unwrapping the
@@ -63,6 +66,16 @@ use it. Invariants to preserve (tests assert them):
 - **Expiry clamping**: requests clamp into `[MIN_OUTBOUND_EXPIRY_SECONDS,
   _outbound_expiry_max_seconds]`; the NIP-40 tag is stamped inside the rumor
   *and* on the gift wrap.
+- **Per-session reply TTL**: `_send_chunks` resolves the expiry through
+  `_reply_expiry_seconds()` — the session entry's `/expire` value when set,
+  otherwise `_outbound_expiry_max_seconds`. Command responses use the same
+  path as Hermes replies; the 👀 ack keeps `ack_ttl_seconds`; the outbox keeps
+  caller-supplied `expiry_seconds`.
+- **Session rebuild sites**: any code that reconstructs a `SessionEntry`
+  (`set`, `get_or_create`, `update_model`, `update_usage`) must carry
+  `expiry_seconds` forward, or a completed turn silently drops `/expire`.
+  `set()` preserves it by default; `/new` and `ensure_session` recovery pass
+  it explicitly (`None` clears, `previous.expiry_seconds` preserves).
 - **Protocol split**: `nip17` = manual rumor + `make_gift_wrap_async`
   (ordered timestamps); `nip04` fallback = legacy encrypted kind 4 (real
   timestamps).

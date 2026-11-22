@@ -3,6 +3,8 @@ from __future__ import annotations
 import pytest
 
 from nostr_hermes_proxy.commands import (
+    COMMANDS,
+    EXPIRE_ERROR_TEXT,
     MODEL_MENU_HINT,
     MODEL_MENU_PROMPT,
     NO_MODELS_TEXT,
@@ -10,6 +12,9 @@ from nostr_hermes_proxy.commands import (
     ModelSelection,
     context_line,
     error_text,
+    expire_report_text,
+    expire_set_text,
+    format_expiry,
     format_model_label,
     format_session_age,
     help_text,
@@ -18,8 +23,10 @@ from nostr_hermes_proxy.commands import (
     models_menu_text,
     new_text,
     parse_command,
+    parse_expire_hours,
     parse_model_index,
     parse_model_selection,
+    reply_expiry_line,
     status_text,
     unknown_text,
 )
@@ -199,3 +206,79 @@ def test_status_text_idle_defaults():
 def test_error_text_is_short_and_optional_detail():
     assert error_text().startswith("Something went wrong talking to Hermes.")
     assert "detail" in error_text("detail")
+
+
+def test_expire_is_registered_and_listed():
+    assert "expire" in COMMANDS
+    text = help_text()
+    assert "/expire" in text
+    assert "/expire #" in text
+
+
+def test_parse_expire_hours():
+    assert parse_expire_hours("4") == 4
+    assert parse_expire_hours(" 168 ") == 168
+    assert parse_expire_hours("200") == 200  # clamped downstream, not rejected
+    assert parse_expire_hours("0") is None
+    assert parse_expire_hours("-2") is None
+    assert parse_expire_hours("wednesday") is None
+    assert parse_expire_hours("4.5") is None
+    assert parse_expire_hours("") is None
+    assert parse_expire_hours("4 5") is None
+
+
+def test_format_expiry_human_readable():
+    assert format_expiry(7 * 86400) == "7 days"
+    assert format_expiry(2 * 86400) == "48 hours"
+    assert format_expiry(4 * 3600) == "4 hours"
+    assert format_expiry(3600) == "1 hour"
+    assert format_expiry(120) == "120 seconds"
+    assert format_expiry(1) == "1 second"
+
+
+def test_expire_report_and_set_texts():
+    assert expire_report_text(4 * 3600, 7 * 86400) == "Reply expiry: 4 hours."
+    assert expire_report_text(None, 7 * 86400) == (
+        "Reply expiry: 7 days (default)."
+    )
+    assert expire_report_text(None, 48 * 3600) == (
+        "Reply expiry: 48 hours (default)."
+    )
+    assert expire_set_text(4 * 3600) == "Reply expiry set to 4 hours."
+    assert EXPIRE_ERROR_TEXT == (
+        "Expire is in hours. Please type a number from 1 to 168."
+    )
+
+
+def test_status_text_includes_reply_expiry():
+    text = status_text(
+        name="atlas",
+        model=None,
+        provider=None,
+        session_age_seconds=None,
+        queue_depth=0,
+        relay_count=1,
+        watchdog_state="ok",
+        reply_expiry_seconds=4 * 3600,
+        default_expiry_seconds=7 * 86400,
+    )
+    assert "Reply expiry: 4 hours" in text
+
+    default = status_text(
+        name="atlas",
+        model=None,
+        provider=None,
+        session_age_seconds=None,
+        queue_depth=0,
+        relay_count=1,
+        watchdog_state="ok",
+        default_expiry_seconds=7 * 86400,
+    )
+    assert "Reply expiry: 7 days (default)" in default
+    assert reply_expiry_line(4 * 3600, 7 * 86400) == "Reply expiry: 4 hours"
+
+
+def test_new_text_mentions_expiry_reset():
+    text = new_text(expiry_default_seconds=7 * 86400)
+    assert "Reply expiry reset to the default: 7 days." in text
+    assert "Reply expiry" not in new_text()

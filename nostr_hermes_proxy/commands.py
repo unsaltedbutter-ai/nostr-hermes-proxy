@@ -11,7 +11,9 @@ import re
 from dataclasses import dataclass
 from typing import Sequence
 
-COMMANDS = ("new", "model", "status", "stop", "help")
+from .config import DEFAULT_OUTBOUND_EXPIRY_MAX_SECONDS
+
+COMMANDS = ("new", "model", "expire", "status", "stop", "help")
 
 # Common typo aliases, normalized at parse time so they never reach Hermes.
 _COMMAND_ALIASES = {"nee": "new"}
@@ -26,6 +28,7 @@ UNKNOWN_CONTEXT_HINT = (
     "Context: unknown for this model (the gateway config has no "
     "context_length for it)"
 )
+EXPIRE_ERROR_TEXT = "Expire is in hours. Please type a number from 1 to 168."
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,65 @@ def parse_model_index(args: str) -> int | None:
     return int(token)
 
 
+def parse_expire_hours(args: str) -> int | None:
+    """Parse ``/expire N`` into whole hours; None for anything invalid.
+
+    Zero and negatives are invalid rather than clamp targets: the floor is
+    expressed in the error copy so the caller can reply verbatim.
+    """
+    token = (args or "").strip()
+    if not re.fullmatch(r"\d+", token):
+        return None
+    hours = int(token)
+    return hours if hours >= 1 else None
+
+
+def format_expiry(seconds: int | None) -> str:
+    """Human-readable TTL: days (one week+), then hours, then seconds.
+
+    Deliberately coarse. Days kick in at the configured default's scale (7
+    days) so ordinary session TTLs read in hours ("4 hours", "48 hours") and
+    sub-hour configs read in seconds ("120 seconds").
+    """
+    if seconds is None:
+        return "unknown"
+    total = max(0, int(seconds))
+    if total >= 7 * 86400 and total % 86400 == 0:
+        count = total // 86400
+        return f"{count} {'day' if count == 1 else 'days'}"
+    if total >= 3600 and total % 3600 == 0:
+        count = total // 3600
+        return f"{count} {'hour' if count == 1 else 'hours'}"
+    return f"{total} {'second' if total == 1 else 'seconds'}"
+
+
+def reply_expiry_line(
+    expiry_seconds: int | None,
+    default_seconds: int | None = None,
+) -> str:
+    """One ``/status``/``/expire`` line naming the effective reply TTL."""
+    default = (
+        default_seconds
+        if default_seconds is not None
+        else DEFAULT_OUTBOUND_EXPIRY_MAX_SECONDS
+    )
+    if expiry_seconds is None:
+        return f"Reply expiry: {format_expiry(default)} (default)"
+    return f"Reply expiry: {format_expiry(expiry_seconds)}"
+
+
+def expire_report_text(
+    expiry_seconds: int | None,
+    default_seconds: int,
+) -> str:
+    """``/expire`` with no argument: current session TTL or the default."""
+    return f"{reply_expiry_line(expiry_seconds, default_seconds)}."
+
+
+def expire_set_text(expiry_seconds: int) -> str:
+    return f"Reply expiry set to {format_expiry(expiry_seconds)}."
+
+
 def context_line(consumed: int | None, total: int | None) -> str:
     """One ``/status`` context line; degrades when totals are unknown."""
     if consumed is None:
@@ -130,6 +192,8 @@ def help_text() -> str:
         "/model - list user-defined models\n"
         "/model # - switch to a model from that list\n"
         "/model provider/model - switch this personality's model\n"
+        "/expire - show this session's reply expiry\n"
+        "/expire # - set reply expiry to # hours\n"
         "/status - show model, context, state, queue, relays, watchdog\n"
         "/stop - cancel the reply currently being written\n"
         "/help - show this message"
@@ -140,16 +204,24 @@ def new_text(
     model: str | None = None,
     provider: str | None = None,
     context_total: int | None = None,
+    *,
+    expiry_default_seconds: int | None = None,
 ) -> str:
     if context_total is None:
         context = UNKNOWN_CONTEXT_HINT
     else:
         context = f"Context: {context_total:,} tokens"
-    return "\n".join([
+    lines = [
         "New conversation started.",
         f"Model: {format_model_label(model, provider)}.",
         context,
-    ])
+    ]
+    if expiry_default_seconds is not None:
+        lines.append(
+            "Reply expiry reset to the default: "
+            f"{format_expiry(expiry_default_seconds)}."
+        )
+    return "\n".join(lines)
 
 
 def unknown_text(name: str) -> str:
@@ -210,11 +282,14 @@ def status_text(
     consumed_tokens: int | None = None,
     context_total: int | None = None,
     busy: bool = False,
+    reply_expiry_seconds: int | None = None,
+    default_expiry_seconds: int | None = None,
 ) -> str:
     return "\n".join([
         f"Personality: {name}",
         f"Model: {format_model_label(model, provider)}",
         f"Session: {format_session_age(session_age_seconds)}",
+        reply_expiry_line(reply_expiry_seconds, default_expiry_seconds),
         f"State: {'busy (turn in flight)' if busy else 'idle'}",
         context_line(consumed_tokens, context_total),
         f"Queue: {queue_depth} waiting",
@@ -234,6 +309,7 @@ def error_text(message: str = "") -> str:
 __all__ = [
     "COMMANDS",
     "Command",
+    "EXPIRE_ERROR_TEXT",
     "MODEL_MENU_HINT",
     "MODEL_MENU_PROMPT",
     "ModelSelection",
@@ -241,6 +317,9 @@ __all__ = [
     "UNKNOWN_CONTEXT_HINT",
     "context_line",
     "error_text",
+    "expire_report_text",
+    "expire_set_text",
+    "format_expiry",
     "format_model_label",
     "format_session_age",
     "help_text",
@@ -249,8 +328,10 @@ __all__ = [
     "models_menu_text",
     "new_text",
     "parse_command",
+    "parse_expire_hours",
     "parse_model_index",
     "parse_model_selection",
+    "reply_expiry_line",
     "status_text",
     "unknown_text",
 ]

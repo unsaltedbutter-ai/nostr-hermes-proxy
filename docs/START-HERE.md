@@ -13,7 +13,7 @@ Nostur (owner) ⇄ relays (nos.lol + nip17.unsaltedbutter.ai)
         ▼
 nostr-hermes-proxy (this repo, LaunchAgent)
   ├─ 4 personalities → nostrbot-sdk (NostrBot)
-  ├─ command layer: /new /model /status /stop /help
+  ├─ command layer: /new /model /expire /status /stop /help
   ├─ Hermes gateway client (127.0.0.1:8642, /v1/runs)
   ├─ outbound control plane (127.0.0.1:8787, POST /v1/dm, GET /v1/outbox/status)
   └─ outbox worker + watchdog

@@ -532,6 +532,22 @@ async def test_ensure_session_recreates_on_404(client_factory, sessions):
     assert calls == ["GET /api/sessions/sess-1", "POST /api/sessions"]
 
 
+async def test_ensure_session_recovery_preserves_expiry(
+    client_factory, sessions,
+):
+    sessions.update_expiry("atlas", 4 * 3600)
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(404, json={"error": "not_found"})
+        return httpx.Response(201, json={"session": {"id": "sess-new"}})
+
+    entry = await client_factory(handler).ensure_session("atlas")
+    assert entry.hermes_session_id == "sess-new"
+    assert entry.expiry_seconds == 4 * 3600
+    assert sessions.get("atlas").expiry_seconds == 4 * 3600
+
+
 async def test_create_session_title(client_factory):
     seen: list[str] = []
 

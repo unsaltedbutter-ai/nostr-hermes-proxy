@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
+from nostr_hermes_proxy.commands import EXPIRE_ERROR_TEXT
 from nostr_hermes_proxy.hermes import (
     HermesError,
     HermesSessionGone,
@@ -9,6 +11,7 @@ from nostr_hermes_proxy.hermes import (
     RunSubmission,
     TurnResult,
 )
+from nostr_hermes_proxy.sessions import SessionMap
 
 from .fakes import FakeBot, FakeCtx, make_harness
 
@@ -764,3 +767,148 @@ def test_profile_metadata_merges_display_name_override(test_hex):
 def test_profile_metadata_defaults_to_internal_name(test_hex):
     harness = make_harness(allow_hex=test_hex)
     assert harness.runtime._profile_metadata() == {"name": "atlas"}
+
+
+def _expiry_of(sent) -> int | None:
+    return sent.expiration()
+
+
+def _assert_ttl(expiry: int | None, seconds: int) -> None:
+    assert expiry is not None
+    now = int(time.time())
+    assert abs(expiry - (now + seconds)) <= 5
+
+
+async def test_expire_sets_ttl_for_reply_and_command_dms(test_hex):
+    harness = make_harness(
+        results=[TurnResult("hello", status="completed")],
+    )
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+
+    entry = harness.sessions.get("atlas")
+    assert entry.expiry_seconds == 4 * 3600
+    # The command response itself is a non-ack outbound DM.
+    assert len(harness.bot.sent_events) == 1
+    _assert_ttl(_expiry_of(harness.bot.sent_events[0]), 4 * 3600)
+
+    await harness.runtime.handle_dm(harness.ctx, "/help")
+    assert len(harness.bot.sent_events) == 2
+    _assert_ttl(_expiry_of(harness.bot.sent_events[1]), 4 * 3600)
+
+    await harness.runtime.handle_dm(harness.ctx, "hello")
+    ack, reply = harness.bot.sent_events[2], harness.bot.sent_events[3]
+    # Ack keeps ack_ttl_seconds; the reply inherits /expire.
+    _assert_ttl(_expiry_of(ack), harness.runtime.ack_ttl_seconds)
+    _assert_ttl(_expiry_of(reply), 4 * 3600)
+
+
+async def test_expire_ttl_survives_completed_turn(test_hex):
+    harness = make_harness(
+        results=[
+            TurnResult("one", status="completed"),
+            TurnResult("two", status="completed"),
+        ],
+    )
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+    await harness.runtime.handle_dm(harness.ctx, "first")
+    assert harness.sessions.get("atlas").expiry_seconds == 4 * 3600
+    await harness.runtime.handle_dm(harness.ctx, "second")
+
+    # /expire confirmation, (ack, reply) x2.
+    assert len(harness.bot.sent_events) == 5
+    for sent in (
+        harness.bot.sent_events[0],
+        harness.bot.sent_events[2],
+        harness.bot.sent_events[4],
+    ):
+        _assert_ttl(_expiry_of(sent), 4 * 3600)
+    _assert_ttl(
+        _expiry_of(harness.bot.sent_events[1]),
+        harness.runtime.ack_ttl_seconds,
+    )
+
+
+async def test_pre_turn_expire_applies_to_first_reply(test_hex):
+    harness = make_harness(
+        results=[TurnResult("hello", status="completed")],
+    )
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+    assert harness.sessions.get("atlas").hermes_session_id is None
+    await harness.runtime.handle_dm(harness.ctx, "hello")
+    reply = harness.bot.sent_events[-1]
+    _assert_ttl(_expiry_of(reply), 4 * 3600)
+
+
+async def test_expire_is_clamped_by_configured_maximum(test_hex):
+    harness = make_harness()
+    await harness.runtime.handle_dm(harness.ctx, "/expire 200")
+    assert harness.sessions.get("atlas").expiry_seconds == 7 * 86400
+    assert harness.bot.sent[-1][1] == "Reply expiry set to 7 days."
+
+
+async def test_expire_without_argument_reports_current_or_default(test_hex):
+    harness = make_harness()
+    await harness.runtime.handle_dm(harness.ctx, "/expire")
+    assert harness.bot.sent[-1][1] == "Reply expiry: 7 days (default)."
+
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+    await harness.runtime.handle_dm(harness.ctx, "/expire")
+    assert harness.bot.sent[-1][1] == "Reply expiry: 4 hours."
+
+
+async def test_expire_invalid_input_uses_exact_error_copy(test_hex):
+    harness = make_harness()
+    for args in ("wednesday", "0", "-2"):
+        await harness.runtime.handle_dm(harness.ctx, f"/expire {args}")
+        assert harness.bot.sent[-1][1] == EXPIRE_ERROR_TEXT
+        assert harness.sessions.get("atlas") is None
+
+
+async def test_new_resets_expiry_but_keeps_model_preference(test_hex):
+    harness = make_harness()
+    harness.sessions.update_model("atlas", "model-x", "provider-y")
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+    assert harness.sessions.get("atlas").expiry_seconds == 4 * 3600
+
+    await harness.runtime.handle_dm(harness.ctx, "/new")
+    entry = harness.sessions.get("atlas")
+    assert entry.expiry_seconds is None
+    assert (entry.model, entry.provider) == ("model-x", "provider-y")
+    reply = harness.bot.sent[-1][1]
+    assert "Reply expiry reset to the default: 7 days." in reply
+    _assert_ttl(_expiry_of(harness.bot.sent_events[-1]), 7 * 86400)
+
+
+async def test_status_reports_reply_expiry(test_hex):
+    harness = make_harness()
+    await harness.runtime.handle_dm(harness.ctx, "/status")
+    assert "Reply expiry: 7 days (default)" in harness.bot.sent[-1][1]
+
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+    await harness.runtime.handle_dm(harness.ctx, "/status")
+    assert "Reply expiry: 4 hours" in harness.bot.sent[-1][1]
+
+
+async def test_expire_survives_daemon_restart_via_session_store(
+    test_hex, tmp_path,
+):
+    harness = make_harness(tmp_path=tmp_path)
+    await harness.runtime.handle_dm(harness.ctx, "/expire 4")
+
+    reloaded = SessionMap(tmp_path / "sessions.json")
+    assert reloaded.get("atlas").expiry_seconds == 4 * 3600
+
+    restarted = make_harness(
+        tmp_path=tmp_path,
+        results=[TurnResult("hello", status="completed")],
+    )
+    await restarted.runtime.handle_dm(restarted.ctx, "hello")
+    reply = restarted.bot.sent_events[-1]
+    _assert_ttl(_expiry_of(reply), 4 * 3600)
+
+
+async def test_fake_recreation_preserves_expiry(test_hex):
+    harness = make_harness()
+    harness.sessions.update_expiry("atlas", 4 * 3600)
+    entry = await harness.hermes.ensure_session("atlas")
+    assert entry.expiry_seconds == 4 * 3600

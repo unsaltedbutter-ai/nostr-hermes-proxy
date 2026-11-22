@@ -69,7 +69,7 @@ session mapping keeping each conversation separate.
 | **Allowlist** | Single npub check in the `on_dm` handler (`ctx.sender_hex == ALLOWED`) |
 | **Hermes client** | `httpx` against `127.0.0.1:8642`, bearer `API_SERVER_KEY`. Session create / chat-stream / model-options / runs |
 | **Session map** | personality → Hermes session id, **persisted atomically** (tmp+replace, the hermes-nostr seen-IDs pattern). Create on first contact via `POST /api/sessions`. `/new` swaps it |
-| **Command layer** | `/new`, `/model`, `/status`, `/stop` parsed *before* forwarding (and before the turn lock — `/stop` works mid-turn). See §6 |
+| **Command layer** | `/new`, `/model`, `/expire`, `/status`, `/stop` parsed *before* forwarding (and before the turn lock — `/stop` works mid-turn). See §6 |
 | **Ack policy** | Instant `👀` DM on every accepted non-command DM (including steers), with a 20-minute absolute NIP-40 expiry (`ack_text`/`ack_ttl_seconds` knobs). Built proxy-side (rumor + gift wrap via the SDK primitives) so it doesn't inherit the 7-day default |
 | **Ordered multi-chunk delivery** | NIP-59 randomizes wrap timestamps up to 2 days back, which scrambles multi-chunk ordering in clients. Every delivery (acks, replies, cron outbound) assigns each chunk a random backdate within `outbound_spread_seconds` (default 3600), **sorted ascending across chunks** — chunk 1 is always the newest, so clients show chunks in reading order while each wrap still looks individually random to relays. Implemented via nostrbot-sdk v0.8.0 `make_gift_wrap_async(..., wrap_created_at=…)` |
 | **Tool verbosity** | From the turn's SSE stream: omit entirely, or one-line summary (tools used, duration, failures). Precedent: hermes-nostr's `format_tool_event` returns None — on Nostr every tool event would be its own gift wrap |
@@ -148,11 +148,19 @@ Intercepted before Hermes, matched on the raw DM text:
 |---|---|
 | `/new` | Create fresh session (`POST /api/sessions`), swap the map entry, echo "New conversation started. Model: <label>. Context: <total> tokens." Model/provider preferences are preserved across `/new` |
 | `/model` | No args: numbered menu of the gateway's models, read **live from `~/.hermes/config.yaml`** (enabled providers → their models; falls back to the API's user-defined inventory when unreadable). `/model N` switches to menu entry N; `/model provider/model` switches literally. The preference is sent on every turn request — no conversation restart needed |
-| `/status` | Personality, model, session age, **state (busy with an in-flight turn vs idle)**, **context consumed vs total with percentage** (consumed from the last turn's `usage.input_tokens`; total from the gateway config's `context_length`), queue depth, relay count, watchdog state |
+| `/expire #` | Set this session's reply-DM NIP-40 TTL to `#` integer hours (≥1). Values pass through `_clamp_expiry` into `[60s, outbound_expiry_max_seconds]`; values above 168 are accepted and clamped. Applies to every non-ack outbound DM on the personality (Hermes reply chunks and command responses, both via `_send_chunks`). Not the 👀 ack (`ack_ttl_seconds`) and not outbox/cron sends (caller-supplied expiry). The TTL is persisted in the session store, survives completed turns and gateway session recreation, and is cleared only by `/new` |
+| `/expire` | Report the current session TTL; when unset, report `outbound_expiry_max_seconds` in human-readable form (e.g. `7 days`, `48 hours`, `120 seconds`). Invalid input (`wednesday`, `0`, `-2`) replies exactly `Expire is in hours. Please type a number from 1 to 168.` |
+| `/status` | Personality, model, session age, **reply expiry**, **state (busy with an in-flight turn vs idle)**, **context consumed vs total with percentage** (consumed from the last turn's `usage.input_tokens`; total from the gateway config's `context_length`), queue depth, relay count, watchdog state |
 | `/stop` | (future) `POST /v1/runs/{run_id}/stop` for the in-flight turn — requires the `/v1/runs` flow |
 | `/help` | Command list |
 
 Non-command text always goes to Hermes verbatim.
+
+`/new` keeps the model/provider preference but is the only path that clears an
+`/expire` setting: the fresh session starts on the configured default
+(`outbound_expiry_max_seconds`, 7 days by default) and the echo says so.
+Gateway-side session recreation (`ensure_session` after a 404) is *not* `/new`:
+it preserves the TTL along with the model preference.
 
 ## 7. Relay hygiene (from INCIDENTS.md — requirements, not options)
 

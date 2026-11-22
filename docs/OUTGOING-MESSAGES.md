@@ -148,8 +148,11 @@ Notes:
 - Recipient fixed by personality config; callers cannot pick a destination.
 - The nsec lives only where it lives today (proxy config); the cron/Hermes side
   never sees it.
-- Sends pass through the same rate cap and NIP-40 default expiry as inbound
-  replies; `expiry_seconds` can shorten but not exceed the configured max.
+- Sends pass through the same rate cap and NIP-40 ceiling as inbound replies;
+  `expiry_seconds` can shorten but not exceed the configured max. Unlike
+  inbound replies, outbox sends do **not** inherit a personality's per-session
+  `/expire` TTL: their expiry is the caller's value (or the configured
+  `outbound_expiry_max_seconds` when omitted).
 
 ## 6. Acceptance checklist (before pointing cron at it)
 

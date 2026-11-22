@@ -17,16 +17,20 @@ from typing import Any, Callable
 
 from .chunking import truncate_message
 from .commands import (
+    EXPIRE_ERROR_TEXT,
     MODEL_MENU_HINT,
     NO_MODELS_TEXT,
     Command,
     error_text,
+    expire_report_text,
+    expire_set_text,
     help_text,
     model_index_out_of_range_text,
     model_set_text,
     models_menu_text,
     new_text,
     parse_command,
+    parse_expire_hours,
     parse_model_index,
     parse_model_selection,
     status_text,
@@ -231,6 +235,9 @@ class PersonalityRuntime:
         if name == "model":
             await self._command_model(ctx, command.args)
             return
+        if name == "expire":
+            await self._command_expire(ctx, command.args)
+            return
         if name == "status":
             await self._send_chunks(ctx, self._status_text())
             return
@@ -282,11 +289,47 @@ class PersonalityRuntime:
         model, provider = self._resolved_model(previous)
         self.sessions.reset(self.name)
         self.sessions.set(
-            self.name, session_id, model=model, provider=provider,
+            self.name,
+            session_id,
+            model=model,
+            provider=provider,
+            # /new is the only path that drops a /expire TTL: the fresh
+            # session starts on the configured default.
+            expiry_seconds=None,
         )
         await self._send_chunks(
-            ctx, new_text(model, provider, self._context_total(model, provider)),
+            ctx,
+            new_text(
+                model,
+                provider,
+                self._context_total(model, provider),
+                expiry_default_seconds=self._outbound_expiry_max_seconds,
+            ),
         )
+
+    async def _command_expire(self, ctx: Any, args: str) -> None:
+        """Set or report this session's reply TTL.
+
+        Applies to every non-ack outbound DM (Hermes replies and command
+        responses) through ``_send_chunks``; the ack keeps its own TTL.
+        """
+        if not args:
+            entry = self.sessions.get(self.name)
+            await self._send_chunks(
+                ctx,
+                expire_report_text(
+                    entry.expiry_seconds if entry is not None else None,
+                    self._outbound_expiry_max_seconds,
+                ),
+            )
+            return
+        hours = parse_expire_hours(args)
+        if hours is None:
+            await self._send_chunks(ctx, EXPIRE_ERROR_TEXT)
+            return
+        expiry = self._clamp_expiry(hours * 3600)
+        self.sessions.update_expiry(self.name, expiry)
+        await self._send_chunks(ctx, expire_set_text(expiry))
 
     async def _command_model(self, ctx: Any, args: str) -> None:
         if not args:
@@ -438,6 +481,13 @@ class PersonalityRuntime:
             return None
         return models.context_length(provider, model)
 
+    def _reply_expiry_seconds(self) -> int:
+        """Effective non-ack reply TTL: the /expire preference or the default."""
+        entry = self.sessions.get(self.name)
+        if entry is not None and entry.expiry_seconds is not None:
+            return entry.expiry_seconds
+        return self._outbound_expiry_max_seconds
+
     def _status_text(self) -> str:
         entry = self.sessions.get(self.name)
         age: float | None = None
@@ -458,6 +508,10 @@ class PersonalityRuntime:
             consumed_tokens=consumed,
             context_total=self._context_total(model, provider),
             busy=self._run_id is not None,
+            reply_expiry_seconds=(
+                entry.expiry_seconds if entry is not None else None
+            ),
+            default_expiry_seconds=self._outbound_expiry_max_seconds,
         )
 
     # -- turns -----------------------------------------------------------------
@@ -726,12 +780,16 @@ class PersonalityRuntime:
             )
 
     async def _send_chunks(self, ctx: Any, text: str) -> None:
-        """Reply path: ordered, chunked delivery through ``deliver_dm``."""
+        """Reply path: ordered, chunked delivery through ``deliver_dm``.
+
+        Uses the session's ``/expire`` TTL when set, otherwise the configured
+        default. The 👀 ack is separate (``ack_ttl_seconds``).
+        """
         try:
             await self.deliver_dm(
                 ctx.sender_hex,
                 text,
-                expiry_seconds=self._outbound_expiry_max_seconds,
+                expiry_seconds=self._reply_expiry_seconds(),
                 protocol=getattr(ctx, "protocol", None) or "nip17",
             )
         except Exception:

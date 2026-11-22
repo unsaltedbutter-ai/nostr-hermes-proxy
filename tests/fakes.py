@@ -288,13 +288,16 @@ class FakeHermes:
             return existing
         previous = self.sessions.get(name)
         # Mirror HermesClient.ensure_session: session recreation keeps the
-        # personality's model/provider preference.
+        # personality's model/provider preference and its /expire TTL.
         self.sessions.reset(name)
         return self.sessions.set(
             name,
             self.session_id,
             model=previous.model if previous is not None else None,
             provider=previous.provider if previous is not None else None,
+            expiry_seconds=(
+                previous.expiry_seconds if previous is not None else None
+            ),
         )
 
     async def create_session(self, name: str) -> str:

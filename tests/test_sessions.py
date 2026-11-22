@@ -199,3 +199,86 @@ def test_malformed_usage_is_ignored(tmp_path):
         encoding="utf-8",
     )
     assert SessionMap(path).get("atlas").last_input_tokens is None
+
+
+def test_expiry_round_trips_and_survives_reload(tmp_path):
+    path = tmp_path / "sessions.json"
+    sessions = SessionMap(path, clock=make_clock(10.0))
+    entry = sessions.update_expiry("atlas", 4 * 3600)
+    assert entry.expiry_seconds == 4 * 3600
+    assert entry.hermes_session_id is None  # preferences-only until first DM
+
+    reloaded = SessionMap(path).get("atlas")
+    assert reloaded.expiry_seconds == 4 * 3600
+
+
+def test_old_state_without_expiry_loads_as_none(tmp_path):
+    path = tmp_path / "sessions.json"
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "sessions": {
+                "atlas": {
+                    "hermes_session_id": "sess-1",
+                    "model": "m",
+                    "provider": "p",
+                    "created_at": 10.0,
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert SessionMap(path).get("atlas").expiry_seconds is None
+
+
+def test_malformed_expiry_is_ignored(tmp_path):
+    path = tmp_path / "sessions.json"
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "sessions": {
+                "atlas": {"hermes_session_id": "sess-1", "expiry_seconds": 0},
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert SessionMap(path).get("atlas").expiry_seconds is None
+
+
+def test_update_usage_preserves_expiry(tmp_path):
+    sessions = SessionMap(tmp_path / "sessions.json")
+    sessions.set("atlas", "sess-1")
+    sessions.update_expiry("atlas", 4 * 3600)
+    sessions.update_usage("atlas", 1234)
+    entry = sessions.get("atlas")
+    assert entry.last_input_tokens == 1234
+    assert entry.expiry_seconds == 4 * 3600
+
+
+def test_update_model_preserves_expiry(tmp_path):
+    sessions = SessionMap(tmp_path / "sessions.json")
+    sessions.set("atlas", "sess-1")
+    sessions.update_expiry("atlas", 4 * 3600)
+    sessions.update_model("atlas", "m2", "p2")
+    assert sessions.get("atlas").expiry_seconds == 4 * 3600
+
+
+def test_get_or_create_preserves_preferences_only_expiry(tmp_path):
+    sessions = SessionMap(tmp_path / "sessions.json", clock=make_clock(10.0))
+    sessions.update_expiry("atlas", 4 * 3600)
+    created = sessions.get_or_create("atlas", "sess-1")
+    assert created.hermes_session_id == "sess-1"
+    assert created.expiry_seconds == 4 * 3600
+
+
+def test_set_preserves_expiry_unless_explicitly_cleared(tmp_path):
+    sessions = SessionMap(tmp_path / "sessions.json")
+    sessions.set("atlas", "sess-1")
+    sessions.update_expiry("atlas", 4 * 3600)
+    sessions.set("atlas", "sess-2", model="m")
+    assert sessions.get("atlas").expiry_seconds == 4 * 3600
+
+    # /new resets first; passing None makes the clear explicit regardless.
+    sessions.reset("atlas")
+    sessions.set("atlas", "sess-3", expiry_seconds=None)
+    assert sessions.get("atlas").expiry_seconds is None
