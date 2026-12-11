@@ -97,6 +97,7 @@ class PersonalityRuntime:
         outbound_spread_seconds: int = 3600,
         gateway_config_path: str | None = None,
         watchdog_stall_seconds: float | None = None,
+        dedup_state_path: str | None = None,
         outbound_expiry_max_seconds: int = DEFAULT_OUTBOUND_EXPIRY_MAX_SECONDS,
         bot: Any | None = None,
         clock: Callable[[], float] = time.time,
@@ -116,6 +117,10 @@ class PersonalityRuntime:
         #: Last successful /model listing, for "/model #" resolution.
         self._model_menu: list[tuple[str | None, str]] = []
         self._watchdog_stall_seconds = watchdog_stall_seconds
+        #: Per-personality file that persists the SDK's event-id dedup, so a
+        #: restart does not re-handle the gift wraps the replay window
+        #: re-delivers.
+        self._dedup_state_path = dedup_state_path
         #: Outbound NIP-40 expiries are clamped into [60, this].
         self._outbound_expiry_max_seconds = int(outbound_expiry_max_seconds)
         self._clock = clock or time.time
@@ -144,6 +149,10 @@ class PersonalityRuntime:
             # health_check(), which the process watchdog polls. None keeps
             # the SDK default (disabled) for injected fakes / older SDKs.
             watchdog_stall_seconds=self._watchdog_stall_seconds,
+            # Persist the event-id dedup: the gift-wrap subscription now
+            # replays up to 49 h on every reconnect, and an empty dedup set
+            # after a restart would re-answer those DMs.
+            dedup_state_path=self._dedup_state_path,
         )
         return NostrBot(bot_config)
 

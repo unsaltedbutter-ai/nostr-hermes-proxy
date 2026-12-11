@@ -753,6 +753,91 @@ def test_build_bot_passes_watchdog_stall_seconds(test_hex, monkeypatch):
     assert captured["bot_config"] is not None
 
 
+def test_build_bot_passes_dedup_state_path(test_hex, monkeypatch):
+    """The gift-wrap subscription replays up to 49 h on every reconnect, so the
+    SDK's event-id dedup must be persisted per personality -- otherwise a
+    restart re-answers every DM inside the replay window."""
+    captured: dict = {}
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class _FakeBot:
+        def __init__(self, config):
+            captured["bot_config"] = config
+
+        def on_dm(self, handler):
+            pass
+
+    import nostrbot_sdk
+
+    monkeypatch.setattr(nostrbot_sdk, "NostrBot", _FakeBot)
+    monkeypatch.setattr(nostrbot_sdk, "NostrBotConfig", _FakeConfig)
+
+    from nostr_hermes_proxy.config import PersonalityConfig
+    from nostr_hermes_proxy.personality import PersonalityRuntime
+    from nostr_hermes_proxy.sessions import SessionMap
+    from .fakes import FakeHermes
+
+    config = PersonalityConfig(
+        name="atlas",
+        nsec="nsec1synthetictestkeynotreal",
+        relays=("wss://nos.lol",),
+        model=None,
+        provider=None,
+    )
+    PersonalityRuntime(
+        config,
+        allow_hex=test_hex,
+        hermes=FakeHermes(SessionMap(None)),
+        sessions=SessionMap(None),
+        dedup_state_path="/tmp/state/dedup-atlas.json",
+    )
+    assert captured["dedup_state_path"] == "/tmp/state/dedup-atlas.json"
+
+
+def test_runtime_derives_a_per_personality_dedup_path(tmp_path, monkeypatch):
+    """_build_runtime must give each personality its own dedup file."""
+    captured: list = []
+
+    class _FakeRuntime:
+        def __init__(self, personality, **kwargs):
+            captured.append((personality.name, kwargs.get("dedup_state_path")))
+
+    import nostr_hermes_proxy.__main__ as entry
+
+    monkeypatch.setattr(entry, "PersonalityRuntime", _FakeRuntime)
+    monkeypatch.setattr(entry, "HermesClient", lambda *a, **k: object())
+
+    from nostr_hermes_proxy.config import Config, PersonalityConfig
+
+    cfg = Config(
+        hermes_url="http://127.0.0.1:8642",
+        allow_npub="npub1" + "q" * 58,
+        allow_hex="ab" * 32,
+        personalities=(
+            PersonalityConfig(
+                name="Sam-I-Am", nsec="nsec1x", relays=("wss://nos.lol",),
+                model=None, provider=None,
+            ),
+            PersonalityConfig(
+                name="Notible", nsec="nsec1y", relays=("wss://nos.lol",),
+                model=None, provider=None,
+            ),
+        ),
+        state_dir=tmp_path,
+        ack_text="👀",
+        ack_ttl_seconds=1200,
+    )
+    entry._build_runtime(cfg)
+
+    assert captured == [
+        ("Sam-I-Am", str(tmp_path / "dedup-Sam-I-Am.json")),
+        ("Notible", str(tmp_path / "dedup-Notible.json")),
+    ]
+
+
 def test_profile_metadata_merges_display_name_override(test_hex):
     harness = make_harness(
         allow_hex=test_hex,
