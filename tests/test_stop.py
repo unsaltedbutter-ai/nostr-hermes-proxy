@@ -107,6 +107,23 @@ async def start_in_flight(harness, text: str = "one"):
     return task
 
 
+async def test_stop_is_claimed_by_the_pre_handler_mid_turn():
+    """The SDK pre-handler claims /stop so it lands while the turn runs."""
+    harness = make_harness(results=[TurnResult("", status=STATUS_CANCELLED)])
+    task = await start_in_flight(harness)
+
+    claimed = await asyncio.wait_for(
+        harness.runtime.handle_dm_received(harness.ctx, "/stop"), timeout=1,
+    )
+
+    assert claimed is True
+    assert harness.hermes.stops == ["run-1"]
+    assert harness.bot.sent[-1][1] == "🛑 Stopped."
+
+    harness.hermes.gate.set()
+    await asyncio.wait_for(task, timeout=1)
+
+
 async def test_stop_during_turn_calls_gateway_and_suppresses_the_reply():
     harness = make_harness(results=[TurnResult("", status=STATUS_CANCELLED)])
     task = await start_in_flight(harness)

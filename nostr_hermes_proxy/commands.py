@@ -15,6 +15,12 @@ from .config import DEFAULT_OUTBOUND_EXPIRY_MAX_SECONDS
 
 COMMANDS = ("new", "model", "expire", "status", "stop", "help")
 
+#: Commands that answer from local state or act on the in-flight run, and are
+#: therefore safe to handle before the per-sender turn lock. `/new` is
+#: deliberately excluded: it replaces the session a running turn is still
+#: streaming into, so its usage accounting would land on the wrong session.
+IMMEDIATE_COMMANDS = frozenset({"help", "status", "stop", "expire", "model"})
+
 # Common typo aliases, normalized at parse time so they never reach Hermes.
 _COMMAND_ALIASES = {"nee": "new"}
 
@@ -310,6 +316,7 @@ __all__ = [
     "COMMANDS",
     "Command",
     "EXPIRE_ERROR_TEXT",
+    "IMMEDIATE_COMMANDS",
     "MODEL_MENU_HINT",
     "MODEL_MENU_PROMPT",
     "ModelSelection",

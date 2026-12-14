@@ -519,6 +519,36 @@ async def test_status_reports_busy_during_a_turn(test_hex):
 # -- steering ------------------------------------------------------------------
 
 
+async def test_immediate_commands_are_claimed_mid_turn(test_hex):
+    """`/status` answers while a turn holds the lock; `/new` does not."""
+    harness = make_harness()
+    harness.hermes.gate.clear()
+
+    first = asyncio.create_task(harness.runtime.handle_dm(harness.ctx, "one"))
+    await harness.hermes.entered.wait()
+
+    status_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-2")
+    claimed = await asyncio.wait_for(
+        harness.runtime.handle_dm_received(status_ctx, "/status"), timeout=1,
+    )
+    assert claimed is True
+    # A status reply went out mid-turn, and it is not the 👀 ack.
+    assert harness.bot.sent[-1][1] != "👀"
+    assert "atlas" in harness.bot.sent[-1][1]
+
+    # /new replaces the session the running turn is streaming into, so the
+    # pre-handler must decline it and leave it to the serialized path.
+    new_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-3")
+    declined = await asyncio.wait_for(
+        harness.runtime.handle_dm_received(new_ctx, "/new"), timeout=1,
+    )
+    assert declined is None
+    assert harness.hermes.create_calls == []
+
+    harness.hermes.gate.set()
+    await first
+
+
 async def test_second_dm_during_turn_steers_and_is_acked_once(test_hex):
     harness = make_harness()
     harness.hermes.gate.clear()

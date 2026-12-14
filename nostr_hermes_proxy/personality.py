@@ -22,6 +22,7 @@ from .commands import (
     MODEL_MENU_HINT,
     NO_MODELS_TEXT,
     Command,
+    IMMEDIATE_COMMANDS,
     error_text,
     expire_report_text,
     expire_set_text,
@@ -208,21 +209,28 @@ class PersonalityRuntime:
 
     # -- inbound handling ------------------------------------------------------
 
-    async def handle_dm_received(self, ctx: Any, text: str) -> None:
-        """SDK ``on_dm_received`` hook: send the 👀 before the turn lock.
+    async def handle_dm_received(self, ctx: Any, text: str) -> bool | None:
+        """SDK ``on_dm_received`` hook: work that must not wait for a turn.
 
-        Runs outside the SDK's per-sender lock, so the ack lands even when a
-        turn for this sender is still executing. Commands reply with their
-        own text and get no ack, matching ``handle_dm``.
+        Runs outside the SDK's per-sender lock, which is held for the whole
+        turn. Returns ``True`` when the DM was fully handled here (an
+        immediate command such as ``/stop`` or ``/status``), which tells the
+        SDK to skip ``handle_dm`` entirely and never take the lock. Otherwise
+        it sends the 👀 ack and returns ``None`` so the turn proceeds normally.
         """
         if not self._is_allowed(ctx):
-            return
-        if parse_command(text) is not None:
-            return
+            return None
+        command = parse_command(text)
+        if command is not None:
+            if command.name in IMMEDIATE_COMMANDS:
+                await self._handle_command(ctx, command)
+                return True
+            return None
         await self._send_ack(ctx)
         key = self._ack_key(ctx)
         if key:
             self._acked_events.check_and_add(key)
+        return None
 
     @staticmethod
     def _ack_key(ctx: Any) -> str:
@@ -290,11 +298,11 @@ class PersonalityRuntime:
         await self._send_chunks(ctx, unknown_text(name))
 
     async def _command_stop(self, ctx: Any) -> None:
-        """Cancel the in-flight run; commands bypass the turn lock.
+        """Cancel the in-flight run.
 
-        ``handle_dm`` dispatches commands before touching ``_turn_lock``, so a
-        /stop arriving mid-turn is handled immediately while ``_run_id`` still
-        names the running run.
+        Dispatched from ``handle_dm_received``, which runs outside the SDK's
+        per-sender lock, so a /stop arriving mid-turn is handled immediately
+        while ``_run_id`` still names the running run.
         """
         run_id = self._run_id
         if not run_id:
