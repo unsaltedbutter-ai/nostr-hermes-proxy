@@ -454,14 +454,11 @@ class PersonalityRuntime:
         into the old one, which would silently run it on the old model.
         """
         entry = self.sessions.get(self.name)
-        # A session entry may exist without an explicit model (it inherits the
-        # configured default), so fall back rather than reporting "None".
-        active_model = (
-            entry.model if entry is not None else None
-        ) or self.config.model
-        active_provider = (
-            entry.provider if entry is not None else None
-        ) or self.config.provider
+        # Resolve the live turn's model exactly as submit_run does: the
+        # session's pin, else the gateway default read fresh from
+        # ~/.hermes/config.yaml. A session entry usually exists with no model
+        # of its own, and the proxy's own config.model is normally unset.
+        active_model, active_provider = self._resolved_model(entry)
         self.sessions.update_model(self.name, model, provider)
         in_flight = self._run_id is not None
         if in_flight:

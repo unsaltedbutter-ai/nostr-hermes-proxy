@@ -616,6 +616,46 @@ async def test_model_change_when_idle_has_no_deferral_note(test_hex):
     assert harness.runtime._model_changed_midturn is False
 
 
+async def test_model_change_mid_turn_names_the_gateway_default(test_hex, tmp_path):
+    """With no session pin, the live turn's model comes from config.yaml."""
+    gateway_yaml = tmp_path / "config.yaml"
+    gateway_yaml.write_text(
+        "model:\n"
+        "  provider: custom:lspark\n"
+        "  default: deepseek-v4.1-flash\n"
+        "  context_length: 655360\n"
+        "providers:\n"
+        "  lspark:\n"
+        "    models:\n"
+        "      deepseek-v4.1-flash:\n"
+        "        context_length: 655360\n"
+        "  aspark:\n"
+        "    models:\n"
+        "      glm-5.3-flash:\n"
+        "        context_length: 640000\n",
+        encoding="utf-8",
+    )
+    harness = make_harness(gateway_config_path=str(gateway_yaml))
+    # No session pin: the entry inherits the gateway default, so the name has
+    # to be resolved live rather than reported as unknown.
+    harness.hermes.gate.clear()
+    first = asyncio.create_task(harness.runtime.handle_dm(harness.ctx, "one"))
+    await harness.hermes.entered.wait()
+
+    switch_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-2")
+    await harness.runtime.handle_dm_received(
+        switch_ctx, "/model aspark/glm-5.3-flash",
+    )
+
+    reply = harness.bot.sent[-1][1]
+    assert "Takes effect on the next turn" in reply
+    assert "deepseek-v4.1-flash" in reply
+    assert "keeps the model it started with" not in reply
+
+    harness.hermes.gate.set()
+    await first
+
+
 async def test_second_dm_during_turn_steers_and_is_acked_once(test_hex):
     harness = make_harness()
     harness.hermes.gate.clear()
