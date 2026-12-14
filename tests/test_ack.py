@@ -98,6 +98,44 @@ async def test_steered_dm_gets_an_ack():
     await first
 
 
+async def test_pre_handler_acks_and_handle_dm_does_not_double_ack():
+    """The SDK hook acks; the turn handler must not ack a second time."""
+    owner = Keys.generate()
+    harness = make_harness(
+        allow_hex=owner.public_key().to_hex(), decrypt_keys=[owner],
+    )
+
+    await harness.runtime.handle_dm_received(harness.ctx, "hello")
+    assert [text for _, text in harness.bot.sent] == ["👀"]
+
+    await harness.runtime.handle_dm(harness.ctx, "hello")
+    # Still exactly one ack, plus the turn's reply (the fake echoes the text).
+    assert [text for _, text in harness.bot.sent] == ["👀", "hello"]
+
+
+async def test_pre_handler_acks_while_a_turn_is_in_flight():
+    """The ack lands even though the sender's turn lock is held."""
+    owner = Keys.generate()
+    harness = make_harness(
+        allow_hex=owner.public_key().to_hex(), decrypt_keys=[owner],
+    )
+    harness.hermes.gate.clear()
+
+    first = asyncio.create_task(harness.runtime.handle_dm(harness.ctx, "one"))
+    await harness.hermes.entered.wait()
+    baseline = len(harness.bot.sent)  # turn one is still blocked in submit
+
+    second_ctx = FakeCtx(sender_hex=owner.public_key().to_hex(), event_id="event-2")
+    await harness.runtime.handle_dm_received(second_ctx, "two")
+
+    # The ack went out while turn one was still blocked.
+    assert len(harness.bot.sent) == baseline + 1
+    assert harness.bot.sent[-1][1] == "👀"
+
+    harness.hermes.gate.set()
+    await first
+
+
 async def test_commands_get_no_ack(test_hex):
     harness = make_harness()
     await harness.runtime.handle_dm(harness.ctx, "/status")

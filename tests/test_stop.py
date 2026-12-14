@@ -15,7 +15,7 @@ from nostr_hermes_proxy.hermes import (
 )
 from nostr_hermes_proxy.sessions import SessionMap
 
-from .fakes import make_harness
+from .fakes import FakeCtx, make_harness
 
 
 # -- HermesClient.stop_run -----------------------------------------------------
@@ -215,8 +215,10 @@ async def test_cancelled_turn_sends_no_reply_and_releases_the_lock():
     assert harness.runtime.queue_depth == 0
     assert harness.sessions.get("atlas").last_input_tokens is None
 
-    # The lock was released, so the next DM runs normally.
-    await harness.runtime.handle_dm(harness.ctx, "two")
+    # The lock was released, so the next DM runs normally. A second inbound
+    # DM carries its own event id, so it gets its own ack.
+    second_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-2")
+    await harness.runtime.handle_dm(second_ctx, "two")
     assert [text for _, text in harness.bot.sent] == [
         "👀", "👀", "second reply",
     ]

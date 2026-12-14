@@ -897,7 +897,8 @@ async def test_expire_ttl_survives_completed_turn(test_hex):
     await harness.runtime.handle_dm(harness.ctx, "/expire 4")
     await harness.runtime.handle_dm(harness.ctx, "first")
     assert harness.sessions.get("atlas").expiry_seconds == 4 * 3600
-    await harness.runtime.handle_dm(harness.ctx, "second")
+    second_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-2")
+    await harness.runtime.handle_dm(second_ctx, "second")
 
     # /expire confirmation, (ack, reply) x2.
     assert len(harness.bot.sent_events) == 5

@@ -16,6 +16,7 @@ import uuid
 from typing import Any, Callable
 
 from .chunking import truncate_message
+from nostrbot_sdk import Dedup
 from .commands import (
     EXPIRE_ERROR_TEXT,
     MODEL_MENU_HINT,
@@ -130,11 +131,19 @@ class PersonalityRuntime:
         self._run_id: str | None = None
         #: DMs pending on the turn lock (steer-refused fallbacks / queued).
         self._waiting = 0
+        #: Event ids already acknowledged by the pre-handler, so handle_dm
+        #: does not send a second 👀 when the SDK hook did run.
+        self._acked_events = Dedup(ttl_seconds=300.0)
         self._started = False
         self._watchdog_status: Callable[[], str] = lambda: "not running"
         self.bot = bot if bot is not None else self._build_bot()
         # Last call wins; registering here also covers injected fakes.
         self.bot.on_dm(self.handle_dm)
+        # Ack hook: runs before the SDK's per-sender lock so the 👀 goes out
+        # immediately even while a long turn for this sender is still running.
+        register_received = getattr(self.bot, "on_dm_received", None)
+        if register_received is not None:
+            register_received(self.handle_dm_received)
 
     # -- construction / lifecycle ---------------------------------------------
 
@@ -199,6 +208,27 @@ class PersonalityRuntime:
 
     # -- inbound handling ------------------------------------------------------
 
+    async def handle_dm_received(self, ctx: Any, text: str) -> None:
+        """SDK ``on_dm_received`` hook: send the 👀 before the turn lock.
+
+        Runs outside the SDK's per-sender lock, so the ack lands even when a
+        turn for this sender is still executing. Commands reply with their
+        own text and get no ack, matching ``handle_dm``.
+        """
+        if not self._is_allowed(ctx):
+            return
+        if parse_command(text) is not None:
+            return
+        await self._send_ack(ctx)
+        key = self._ack_key(ctx)
+        if key:
+            self._acked_events.check_and_add(key)
+
+    @staticmethod
+    def _ack_key(ctx: Any) -> str:
+        """Idempotency key for the ack: the inbound event id, when present."""
+        return getattr(ctx, "event_id", "") or ""
+
     async def handle_dm(self, ctx: Any, text: str) -> None:
         """SDK ``on_dm`` handler. Never raises: the bot task must survive."""
         if not self._is_allowed(ctx):
@@ -212,9 +242,13 @@ class PersonalityRuntime:
             if command is not None:
                 await self._handle_command(ctx, command)
                 return
-            # Ack on acceptance, before the turn lock (and before steering),
-            # so every non-command DM gets exactly one 👀 immediately.
-            await self._send_ack(ctx)
+            # Normally the 👀 already went out from handle_dm_received,
+            # outside the per-sender lock. Fall back to acking here when the
+            # hook did not run (older SDK, or a direct call in tests) so a
+            # DM is never left unacknowledged.
+            key = self._ack_key(ctx)
+            if not key or not self._acked_events.check_and_add(key):
+                await self._send_ack(ctx)
             await self._handle_turn(ctx, text)
         except asyncio.CancelledError:
             raise
