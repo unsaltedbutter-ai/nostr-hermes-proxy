@@ -239,11 +239,32 @@ def model_set_text(
     model: str,
     provider: str | None = None,
     context_total: int | None = None,
+    *,
+    in_flight: bool = False,
+    active_model: str | None = None,
+    active_provider: str | None = None,
 ) -> str:
-    """Switch confirmation; includes the model's context length when known."""
+    """Switch confirmation; includes the model's context length when known.
+
+    ``in_flight`` means a turn is still running. It cannot be retargeted --
+    the model went out with the request -- so the switch applies to the next
+    turn and the text says so instead of implying it is already live.
+    ``active_model`` names what that turn is still using, when known.
+    """
     text = f"Model set to {format_model_label(model, provider)}."
     if context_total is not None:
         text += f" Context: {context_total:,} tokens."
+    if in_flight:
+        if active_model is not None:
+            text += (
+                " Takes effect on the next turn — the current turn continues "
+                f"on {format_model_label(active_model, active_provider)}."
+            )
+        else:
+            text += (
+                " Takes effect on the next turn — the current turn keeps the "
+                "model it started with."
+            )
     return text
 
 

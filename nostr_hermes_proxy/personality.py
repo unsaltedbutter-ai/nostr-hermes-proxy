@@ -132,6 +132,10 @@ class PersonalityRuntime:
         self._run_id: str | None = None
         #: DMs pending on the turn lock (steer-refused fallbacks / queued).
         self._waiting = 0
+        #: Set when /model lands mid-turn. The running turn cannot be
+        #: retargeted, so the next message must start a new turn instead of
+        #: being steered into the one still using the old model.
+        self._model_changed_midturn = False
         #: Event ids already acknowledged by the pre-handler, so handle_dm
         #: does not send a second 👀 when the SDK hook did run.
         self._acked_events = Dedup(ttl_seconds=300.0)
@@ -423,13 +427,7 @@ class PersonalityRuntime:
                 )
                 return
             provider, model = self._model_menu[index - 1]
-            self.sessions.update_model(self.name, model, provider)
-            await self._send_chunks(
-                ctx,
-                model_set_text(
-                    model, provider, self._context_total(model, provider),
-                ),
-            )
+            await self._apply_model_change(ctx, model, provider)
             return
         try:
             selection = parse_model_selection(args)
@@ -440,15 +438,43 @@ class PersonalityRuntime:
                 "(or /model with no arguments)",
             )
             return
-        self.sessions.update_model(
-            self.name, selection.model, selection.provider,
+        await self._apply_model_change(
+            ctx, selection.model, selection.provider,
         )
+
+    async def _apply_model_change(
+        self, ctx: Any, model: str, provider: str | None,
+    ) -> None:
+        """Record a model switch and say what it does to the live turn.
+
+        A running turn cannot be retargeted: ``submit_run`` already sent the
+        model with the request. So the switch applies to the next turn, and
+        the confirmation names the model the in-flight turn is still using.
+        The next message is also forced onto a new turn rather than steered
+        into the old one, which would silently run it on the old model.
+        """
+        entry = self.sessions.get(self.name)
+        # A session entry may exist without an explicit model (it inherits the
+        # configured default), so fall back rather than reporting "None".
+        active_model = (
+            entry.model if entry is not None else None
+        ) or self.config.model
+        active_provider = (
+            entry.provider if entry is not None else None
+        ) or self.config.provider
+        self.sessions.update_model(self.name, model, provider)
+        in_flight = self._run_id is not None
+        if in_flight:
+            self._model_changed_midturn = True
         await self._send_chunks(
             ctx,
             model_set_text(
-                selection.model,
-                selection.provider,
-                self._context_total(selection.model, selection.provider),
+                model,
+                provider,
+                self._context_total(model, provider),
+                in_flight=in_flight,
+                active_model=active_model,
+                active_provider=active_provider,
             ),
         )
 
@@ -575,8 +601,16 @@ class PersonalityRuntime:
         its own — the running turn's reply covers it). If the steer is refused
         because the turn just became terminal, fall back to a normal turn,
         waiting on the per-personality lock.
+
+        Steering is skipped when a /model landed mid-turn: the in-flight run
+        is pinned to the old model, so this message has to start a new turn to
+        actually use the model the user just selected.
         """
-        if self._run_id is not None and await self._try_steer(text):
+        if (
+            self._run_id is not None
+            and not self._model_changed_midturn
+            and await self._try_steer(text)
+        ):
             return
         await self._run_as_turn(ctx, text)
 
@@ -607,6 +641,9 @@ class PersonalityRuntime:
             async with self._turn_lock:
                 self._waiting -= 1
                 waiting = False
+                # A model switch made while the previous turn was running is
+                # applied by this turn; steering is allowed again afterwards.
+                self._model_changed_midturn = False
                 submission = await self._submit_with_recovery(ctx, text)
                 if submission.replayed:
                     logger.info(

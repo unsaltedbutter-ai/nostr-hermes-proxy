@@ -549,6 +549,73 @@ async def test_immediate_commands_are_claimed_mid_turn(test_hex):
     await first
 
 
+async def test_model_change_mid_turn_defers_and_blocks_steering(test_hex):
+    """A mid-turn /model applies to the next turn, not the running one."""
+    harness = make_harness(
+        providers=[
+            {
+                "slug": "aspark",
+                "models": ["glm-5.3-flash", "glm-5.3"],
+                "is_user_defined": True,
+            },
+        ],
+    )
+    # The session is already on the model we are about to switch away from.
+    harness.sessions.update_model("atlas", "glm-5.3-flash", "aspark")
+    harness.hermes.gate.clear()
+
+    first = asyncio.create_task(harness.runtime.handle_dm(harness.ctx, "one"))
+    await harness.hermes.entered.wait()
+
+    # /model is claimed by the pre-handler while the turn is in flight.
+    switch_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-2")
+    claimed = await asyncio.wait_for(
+        harness.runtime.handle_dm_received(switch_ctx, "/model 2"), timeout=1,
+    )
+    assert claimed is True
+    reply = harness.bot.sent[-1][1]
+    assert "Model set to aspark/glm-5.3." in reply
+    assert "Takes effect on the next turn" in reply
+    # The confirmation names the model the running turn is still using.
+    assert "glm-5.3-flash" in reply
+    assert harness.runtime._model_changed_midturn is True
+
+    # The next message must not be steered into the old-model run.
+    follow_ctx = FakeCtx(sender_hex=harness.ctx.sender_hex, event_id="event-3")
+    follow = asyncio.create_task(
+        harness.runtime.handle_dm(follow_ctx, "two"),
+    )
+    await wait_for(lambda: harness.runtime.queue_depth == 1)
+    assert harness.hermes.steer_calls == []
+
+    harness.hermes.gate.set()
+    await first
+    await follow
+
+    # The queued turn ran on the newly selected model, and steering is back.
+    assert harness.hermes.submitted_prefs[-1] == ("glm-5.3", "aspark")
+    assert harness.runtime._model_changed_midturn is False
+
+
+async def test_model_change_when_idle_has_no_deferral_note(test_hex):
+    harness = make_harness(
+        providers=[
+            {
+                "slug": "aspark",
+                "models": ["glm-5.3-flash", "glm-5.3"],
+                "is_user_defined": True,
+            },
+        ],
+    )
+    await harness.runtime.handle_dm(harness.ctx, "/model")
+    await harness.runtime.handle_dm(harness.ctx, "/model 2")
+
+    reply = harness.bot.sent[-1][1]
+    assert "Model set to aspark/glm-5.3." in reply
+    assert "Takes effect on the next turn" not in reply
+    assert harness.runtime._model_changed_midturn is False
+
+
 async def test_second_dm_during_turn_steers_and_is_acked_once(test_hex):
     harness = make_harness()
     harness.hermes.gate.clear()
